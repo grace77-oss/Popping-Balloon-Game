@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>풍선 터뜨리기 게임</title>
+    <title>풍선 터뜨리기 게임 (Voxel Edition)</title>
     <style>
         * {
             box-sizing: border-box;
@@ -30,6 +30,17 @@
             background: rgba(255, 255, 255, 0.03);
             box-shadow: 0 0 30px rgba(0,0,0,0.5);
             overflow: hidden;
+        }
+
+        /* 복셀(작은 블록) 파괴 효과 전용 캔버스 */
+        #voxel-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 120;
         }
 
         /* 상단 HUD */
@@ -312,8 +323,11 @@
         <!-- 왼쪽 아래 점수 -->
         <div id="score-display">점수: 0</div>
 
-        <!-- 게임 영역 플레이스홀더 -->
+        <!-- 게임 영역 -->
         <div id="play-area" style="position: absolute; top: 75px; left: 0; width: 100%; bottom: 0; overflow: hidden; pointer-events: none;"></div>
+
+        <!-- 복셀 파괴 효과 캔버스 -->
+        <canvas id="voxel-canvas"></canvas>
 
         <!-- 백색 플래시 효과 레이어 -->
         <div id="flash-overlay"></div>
@@ -352,7 +366,7 @@
             <div class="modal-content">
                 <h2>📖 게임 방법</h2>
                 <ul>
-                    <li><b>기본 풍선:</b> 클릭 시 +10점 획득 및 풍선 폭발</li>
+                    <li><b>기본 풍선:</b> 클릭 시 +10점 획득 및 작은 블록 조각으로 산산조각!</li>
                     <li><b>폭탄:</b> 클릭 시 화면 흔들림, -10점 및 제한 시간 10초 감소</li>
                     <li><b>스페셜 풍선:</b> 제한 시간 동안 총 3~5회 무작위 등장(1초 유지). 터뜨리면 화면이 밝아지며 전체 터짐 +30점 + 추가 시간 5초!</li>
                     <li><b>보너스 타임:</b> 종료 전 마지막 10초간 폭탄 미등장, 다수의 스페셜 풍선 등장 (스페셜 풍선 당 +50점)</li>
@@ -392,6 +406,142 @@
         const flashOverlay = document.getElementById('flash-overlay');
         const gameContainer = document.getElementById('game-container');
 
+        // ==========================================
+        // [추가] Voxel Engine 스타일 작은 블록 파티클 시스템
+        // ==========================================
+        const voxelCanvas = document.getElementById('voxel-canvas');
+        const vCtx = voxelCanvas.getContext('2d');
+        let voxelBlocks = [];
+
+        function resizeVoxelCanvas() {
+            const rect = gameContainer.getBoundingClientRect();
+            voxelCanvas.width = rect.width;
+            voxelCanvas.height = rect.height;
+        }
+        window.addEventListener('resize', resizeVoxelCanvas);
+        resizeVoxelCanvas();
+
+        // 이모지별 복셀 블록 색상 매핑
+        const EMOJI_COLORS = {
+            '🎈': ['#ff4757', '#ff6b81', '#ffffff'],
+            '🔴': ['#ff3838', '#ff4d4d', '#ffb8b8'],
+            '🔵': ['#1e90ff', '#70a1ff', '#dfe4ea'],
+            '🟢': ['#2ed573', '#7bed9f', '#dfe4ea'],
+            '🟣': ['#9c88ff', '#8c7ae6', '#dcdde1'],
+            '🟠': ['#ffa502', '#ff7f50', '#ffeaa7'],
+            '💣': ['#2f3542', '#57606f', '#ff4757', '#ffa502'],
+            '⭐': ['#f1c40f', '#feca57', '#ffffff'],
+            '🌟': ['#f1c40f', '#fffa65', '#48dbfb']
+        };
+
+        function createVoxelExplosion(element, count = 24) {
+            const containerRect = gameContainer.getBoundingClientRect();
+            const elRect = element.getBoundingClientRect();
+            
+            // 게임 컨테이너 기준 중심 좌표 계산
+            const centerX = (elRect.left - containerRect.left) + elRect.width / 2;
+            const centerY = (elRect.top - containerRect.top) + elRect.height / 2;
+
+            const emoji = element.innerText.trim();
+            const palette = EMOJI_COLORS[emoji] || ['#feca57', '#ff6b6b', '#48dbfb'];
+
+            for (let i = 0; i < count; i++) {
+                const size = Math.random() * 7 + 5; // 5px ~ 12px 작은 정사각형 블록
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 7 + 2;
+
+                voxelBlocks.push({
+                    x: centerX + (Math.random() - 0.5) * 20,
+                    y: centerY + (Math.random() - 0.5) * 20,
+                    size: size,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed - 3.5, // 터질 때 살짝 위로 솟구침
+                    gravity: 0.42,
+                    rotation: Math.random() * Math.PI * 2,
+                    vRot: (Math.random() - 0.5) * 0.25,
+                    color: palette[Math.floor(Math.random() * palette.length)],
+                    alpha: 1.0,
+                    decay: Math.random() * 0.012 + 0.01
+                });
+            }
+        }
+
+        function animateVoxels() {
+            vCtx.clearRect(0, 0, voxelCanvas.width, voxelCanvas.height);
+
+            if (!isPaused) {
+                for (let i = voxelBlocks.length - 1; i >= 0; i--) {
+                    const b = voxelBlocks[i];
+                    
+                    // 물리 연산 (중력, 이동, 회전)
+                    b.vy += b.gravity;
+                    b.x += b.vx;
+                    b.y += b.vy;
+                    b.rotation += b.vRot;
+                    b.alpha -= b.decay;
+
+                    // 좌우 벽 튕김
+                    if (b.x < 0) {
+                        b.x = 0;
+                        b.vx *= -0.6;
+                    } else if (b.x + b.size > voxelCanvas.width) {
+                        b.x = voxelCanvas.width - b.size;
+                        b.vx *= -0.6;
+                    }
+
+                    // 바닥 충돌 및 바운스 (Voxel Engine 파괴물 느낌)
+                    if (b.y + b.size > voxelCanvas.height) {
+                        b.y = voxelCanvas.height - b.size;
+                        b.vy *= -0.52; // 튕기는 탄성
+                        b.vx *= 0.82;  // 바닥 마찰력
+                        b.vRot *= 0.7;
+                    }
+
+                    // 복셀 블록 렌더링 (입체감을 위한 어두운 테두리 + 하이라이트)
+                    vCtx.save();
+                    vCtx.globalAlpha = Math.max(0, b.alpha);
+                    vCtx.translate(b.x + b.size / 2, b.y + b.size / 2);
+                    vCtx.rotate(b.rotation);
+
+                    vCtx.fillStyle = b.color;
+                    vCtx.fillRect(-b.size / 2, -b.size / 2, b.size, b.size);
+
+                    // 복셀 큐브 테두리 강조
+                    vCtx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+                    vCtx.lineWidth = 1;
+                    vCtx.strokeRect(-b.size / 2, -b.size / 2, b.size, b.size);
+
+                    // 윗면 빛 반사 표현
+                    vCtx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                    vCtx.fillRect(-b.size / 2, -b.size / 2, b.size, b.size * 0.25);
+
+                    vCtx.restore();
+
+                    if (b.alpha <= 0) {
+                        voxelBlocks.splice(i, 1);
+                    }
+                }
+            } else {
+                // 일시정지 상태에서도 기존 조각들은 화면에 유지
+                for (let i = 0; i < voxelBlocks.length; i++) {
+                    const b = voxelBlocks[i];
+                    vCtx.save();
+                    vCtx.globalAlpha = Math.max(0, b.alpha);
+                    vCtx.translate(b.x + b.size / 2, b.y + b.size / 2);
+                    vCtx.rotate(b.rotation);
+                    vCtx.fillStyle = b.color;
+                    vCtx.fillRect(-b.size / 2, -b.size / 2, b.size, b.size);
+                    vCtx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+                    vCtx.strokeRect(-b.size / 2, -b.size / 2, b.size, b.size);
+                    vCtx.restore();
+                }
+            }
+
+            requestAnimationFrame(animateVoxels);
+        }
+        requestAnimationFrame(animateVoxels);
+        // ==========================================
+
         // 오버레이 엘리먼트
         const startScreen = document.getElementById('start-screen');
         const pauseScreen = document.getElementById('pause-screen');
@@ -429,7 +579,6 @@
             }
         });
 
-        // 수정된 등급 기준 반영
         function getRankInfo(s) {
             if (s >= 1100) return { name: '다이아몬드', className: 'rank-diamond', badge: '💎 다이아몬드 등급' };
             if (s >= 800) return { name: '금메달', className: 'rank-gold', badge: '🥇 금메달 등급' };
@@ -449,6 +598,9 @@
             gameoverScreen.style.display = 'none';
             rulesModal.style.display = 'none';
             
+            resizeVoxelCanvas();
+            voxelBlocks = [];
+
             score = 0;
             timeLeft = GAME_DURATION;
             isBonusTime = false;
@@ -525,6 +677,7 @@
             clearInterval(respawnIntervalTimer);
             clearTimeout(specialBalloonTimer);
             clearAllObjects();
+            voxelBlocks = [];
 
             pauseScreen.style.display = 'none';
             gameoverScreen.style.display = 'none';
@@ -621,7 +774,8 @@
         function popBalloon(element) {
             score += 10;
             updateScoreDisplay();
-            createPopEffect(element);
+            // 풍선이 작은 블록 조각들로 부서지는 효과
+            createVoxelExplosion(element, 24);
             element.remove();
             activeObjects = activeObjects.filter(obj => obj.element !== element);
         }
@@ -631,6 +785,9 @@
             timeLeft = Math.max(0, timeLeft - 10);
             updateScoreDisplay();
             updateTimerBar();
+
+            // 폭탄도 짙은 회색/불꽃 복셀 조각으로 폭발
+            createVoxelExplosion(element, 35);
 
             gameContainer.classList.add('shake');
             setTimeout(() => gameContainer.classList.remove('shake'), 400);
@@ -659,12 +816,14 @@
             updateTimerBar();
 
             triggerFlashEffect();
+            // 스페셜 풍선 대형 복셀 폭발
+            createVoxelExplosion(element, 40);
 
+            // 화면의 나머지 오브젝트들도 한꺼번에 블록 조각으로 부서지며 사라짐
             activeObjects.forEach(obj => {
                 if (obj.element !== element) {
-                    obj.element.style.transform = 'translate(-50%, -50%) scale(1.5)';
-                    obj.element.style.opacity = '0';
-                    setTimeout(() => obj.element.remove(), 200);
+                    createVoxelExplosion(obj.element, 8);
+                    obj.element.remove();
                 }
             });
             element.remove();
@@ -739,7 +898,6 @@
             let rankHtml = `<div class="rank-badge ${rankInfo.className}">${rankInfo.badge}</div>`;
             let nextRankMsg = '';
 
-            // 수정된 등급 기준에 따른 다음 등급 안내 메시지
             if (score >= 1100) {
                 nextRankMsg = '최고 등급을 달성하셨습니다!';
             } else if (score >= 800) {
@@ -758,41 +916,6 @@
             document.getElementById('gameover-highscore').innerText = `역대 최고 점수: ${highScore}점`;
 
             gameoverScreen.style.display = 'flex';
-        }
-
-        function createPopEffect(element) {
-            const rect = element.getBoundingClientRect();
-            const particleContainer = document.createElement('div');
-            particleContainer.style.position = 'absolute';
-            particleContainer.style.left = (rect.left + rect.width / 2) + 'px';
-            particleContainer.style.top = (rect.top + rect.height / 2) + 'px';
-            particleContainer.style.zIndex = '120';
-            particleContainer.style.pointerEvents = 'none';
-
-            for (let i = 0; i < 6; i++) {
-                const p = document.createElement('div');
-                p.style.position = 'absolute';
-                p.style.width = '6px';
-                p.style.height = '6px';
-                p.style.background = '#feca57';
-                p.style.borderRadius = '50%';
-                
-                const angle = Math.random() * Math.PI * 2;
-                const distance = Math.random() * 40 + 10;
-                const tx = Math.cos(angle) * distance;
-                const ty = Math.sin(angle) * distance;
-
-                p.style.transition = 'all 0.3s ease-out';
-                particleContainer.appendChild(p);
-
-                setTimeout(() => {
-                    p.style.transform = `translate(${tx}px, ${ty}px) scale(0)`;
-                    p.style.opacity = '0';
-                }, 10);
-            }
-
-            gameContainer.appendChild(particleContainer);
-            setTimeout(() => particleContainer.remove(), 300);
         }
 
         updateHighScoreDisplay();
